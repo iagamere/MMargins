@@ -4,6 +4,7 @@ import { isPasswordError, loadPdfjs, openPdf, resolveOutlineDest, type OpenedPdf
 import type { ErrorCode, ReaderApi, ReaderPosition, ReaderReadyInfo, SearchHit, Settings, ThemeName, TocItem } from '../lib/types';
 import { clamp, debounce, sleep, throttle } from '../lib/utils';
 import { itemsToText } from '../lib/reflow';
+import { makeScheduler } from '../lib/scheduler';
 
 export interface PdfViewProps {
   bookId: string;
@@ -43,35 +44,117 @@ export function makeLimiter(max: number) {
 /* ---------- viewport observers shared by every page slot ---------- */
 export function makeRegistry(getRoot: () => Element | null) {
   const near = new Map<Element, (v: boolean) => void>();
+  const keep = new Map<Element, (v: boolean) => void>();
   const vis = new Map<Element, (px: number) => void>();
   let nearIO: IntersectionObserver | undefined;
+  let keepIO: IntersectionObserver | undefined;
   let visIO: IntersectionObserver | undefined;
   return {
-    observe(el: Element, onNear: (v: boolean) => void, onVis: (px: number) => void) {
+    /** onNear: the page should be (re)drawn. onKeep: the page may keep its pixels; it is wider than "near" so that
+        scrolling back a few screens shows the page at once instead of drawing it again. */
+    observe(el: Element, onNear: (v: boolean) => void, onVis: (px: number) => void, onKeep?: (v: boolean) => void) {
       nearIO ??= new IntersectionObserver((es) => es.forEach((e) => near.get(e.target)?.(e.isIntersecting)), { root: getRoot(), rootMargin: '140% 0px 140% 0px' });
+      keepIO ??= new IntersectionObserver((es) => es.forEach((e) => keep.get(e.target)?.(e.isIntersecting)), { root: getRoot(), rootMargin: '320% 0px 320% 0px' });
       visIO ??= new IntersectionObserver((es) => es.forEach((e) => vis.get(e.target)?.(e.isIntersecting ? e.intersectionRect.height : 0)), { root: getRoot(), threshold: [0, 0.05, 0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1] });
       near.set(el, onNear);
       vis.set(el, onVis);
       nearIO.observe(el);
       visIO.observe(el);
+      if (onKeep) {
+        keep.set(el, onKeep);
+        keepIO.observe(el);
+      }
     },
     unobserve(el: Element) {
       near.delete(el);
+      keep.delete(el);
       vis.delete(el);
       nearIO?.unobserve(el);
+      keepIO?.unobserve(el);
       visIO?.unobserve(el);
+    },
+    /** Distance (px) between the middle of `el` and the middle of the scroller: the work priority of a page. */
+    distance(el: Element): number {
+      const root = getRoot();
+      if (!root) return 0;
+      const a = root.getBoundingClientRect();
+      const b = el.getBoundingClientRect();
+      return Math.abs((b.top + b.bottom) / 2 - (a.top + a.bottom) / 2);
     },
     disconnect() {
       nearIO?.disconnect();
+      keepIO?.disconnect();
       visIO?.disconnect();
       near.clear();
+      keep.clear();
       vis.clear();
     },
   };
 }
 
 export type Registry = ReturnType<typeof makeRegistry>;
-const limiter = makeLimiter(2);
+
+/* Two canvases are drawn at a time (the worker parses ahead meanwhile); the text/link layers of a page are built afterwards, one at a
+   time, so they never delay the NEXT page's picture. Both pick the page nearest to the middle of the screen first. */
+const limiter = makeScheduler(2);
+const textLimiter = makeScheduler(1);
+/** Closed while the reader flings through the document: pages flying past are not worth drawing. */
+export function setRenderGate(open: boolean) {
+  limiter.setGate(open);
+}
+
+/* Small snapshots of pages that were drawn once: shown at once when a page comes back into view (while the sharp picture is redrawn),
+   so fast back-and-forth scrolling never shows blank paper. ~0.5 MB each, 48 pages at most. */
+const THUMB_W = 300;
+const THUMB_MAX = 48;
+const thumbs = new WeakMap<object, Map<number, HTMLCanvasElement>>();
+function putThumb(doc: object, num: number, src: HTMLCanvasElement) {
+  if (!src.width || !src.height) return;
+  let m = thumbs.get(doc);
+  if (!m) thumbs.set(doc, (m = new Map()));
+  const c = document.createElement('canvas');
+  c.width = Math.min(THUMB_W, src.width);
+  c.height = Math.max(1, Math.round((src.height * c.width) / src.width));
+  const ctx = c.getContext('2d', { alpha: false });
+  if (!ctx) return;
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  m.delete(num);
+  m.set(num, c);
+  while (m.size > THUMB_MAX) {
+    const old = m.keys().next().value as number;
+    const o = m.get(old)!;
+    o.width = o.height = 0;
+    m.delete(old);
+  }
+}
+function thumbClone(doc: object, num: number): HTMLCanvasElement | null {
+  const t = thumbs.get(doc)?.get(num);
+  if (!t || !t.width) return null;
+  const c = document.createElement('canvas');
+  c.width = t.width;
+  c.height = t.height;
+  c.getContext('2d', { alpha: false })?.drawImage(t, 0, 0);
+  c.dataset.thumb = '1';
+  c.style.cssText = 'width:100%;height:100%';
+  return c;
+}
+
+/* Memory budget for the pixels kept alive. When it is exceeded the pages farthest from the screen give theirs back first. */
+const PIXEL_BUDGET = 28_000_000;
+interface Live { px: number; dist(): number; isNear(): boolean; free(): void }
+const live = new Map<object, Live>();
+function enforceBudget() {
+  let total = 0;
+  live.forEach((l) => (total += l.px));
+  if (total <= PIXEL_BUDGET) return;
+  const far = [...live.entries()].filter(([, l]) => !l.isNear()).sort((a, b) => b[1].dist() - a[1].dist());
+  for (const [k, l] of far) {
+    if (total <= PIXEL_BUDGET) break;
+    total -= l.px;
+    l.free();
+    live.delete(k);
+  }
+}
 
 /* ---------- a single page ---------- */
 interface SlotProps {
@@ -99,42 +182,82 @@ const PageSlot = memo(function PageSlot(p: SlotProps) {
   const textHost = useRef<HTMLDivElement>(null);
   const linkHost = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
+  const [keep, setKeep] = useState(false);
   const [failed, setFailed] = useState(false);
   const cb = useRef({ goto: p.onGoToDest, ext: p.onExternal });
   cb.current = { goto: p.onGoToDest, ext: p.onExternal };
+  const nearRef = useRef(false);
+  nearRef.current = near;
+  const liveKey = useRef({});
 
   useEffect(() => {
     const el = slot.current!;
-    registry.observe(el, setNear, (px) => onVisible(num, px));
+    registry.observe(el, setNear, (px) => onVisible(num, px), setKeep);
     return () => registry.unobserve(el);
   }, [registry, num, onVisible]);
 
+  /** Gives the page's pixels back (keeping a small snapshot of it) */
+  const free = useRef(() => {});
+  free.current = () => {
+    const ch = canvasHost.current;
+    if (!ch) return;
+    const real = ch.querySelector<HTMLCanvasElement>('canvas:not([data-thumb])');
+    if (real) putThumb(doc, num, real);
+    ch.querySelectorAll('canvas').forEach((c) => {
+      c.width = 0;
+      c.height = 0;
+    });
+    ch.replaceChildren();
+    textHost.current?.replaceChildren();
+    linkHost.current?.replaceChildren();
+    live.delete(liveKey.current);
+    // page resources (decoded images, operator list) only go when the page itself leaves the keep window
+    doc.getPage(num).then((pg: any) => pg.cleanup?.()).catch(() => {});
+  };
+
+  // leaving the keep window (several screens away) frees the pixels
   useEffect(() => {
+    if (!keep) free.current();
+  }, [keep]);
+  useEffect(() => {
+    const k = liveKey.current;
+    return () => {
+      live.delete(k);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!near) return; // pages that are not near but still kept stay as they are; only a running render is stopped by the cleanup below
     const ch = canvasHost.current!;
     const th = textHost.current!;
     const lh = linkHost.current!;
-    if (!near) {
-      ch.querySelectorAll('canvas').forEach((c) => {
-        c.width = 0;
-        c.height = 0;
-      });
-      ch.replaceChildren();
-      th.replaceChildren();
-      lh.replaceChildren();
-      return;
+    // a snapshot straight away while the sharp picture is being drawn
+    if (!ch.firstChild) {
+      const t = thumbClone(doc, num);
+      if (t) ch.appendChild(t);
     }
     let cancelled = false;
     let task: any;
     let textLayer: any;
     (async () => {
-      await limiter.acquire();
+      const dist = () => (slot.current ? registry.distance(slot.current) : 0);
+      if (!(await limiter.acquire(dist, () => !cancelled))) return;
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          limiter.release();
+        }
+      };
+      let page: any;
+      let base: any;
       try {
         if (cancelled) return;
-        const page = await doc.getPage(num);
+        page = await doc.getPage(num);
         if (cancelled) return;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         let out = dpr;
-        const base = page.getViewport({ scale: renderScale });
+        base = page.getViewport({ scale: renderScale });
         // cap very large canvases: drawing runs on the main thread, so huge ones make zooming stutter
         const maxPx = 8_000_000;
         if (base.width * base.height * out * out > maxPx) out = Math.sqrt(maxPx / (base.width * base.height));
@@ -157,8 +280,19 @@ const PageSlot = memo(function PageSlot(p: SlotProps) {
           c.height = 0;
         });
         setFailed(false);
+        live.set(liveKey.current, { px: canvas.width * canvas.height, dist, isNear: () => nearRef.current, free: () => free.current() });
+        enforceBudget();
+      } catch (e: any) {
+        if (e?.name !== 'RenderingCancelledException' && !cancelled) setFailed(true);
+        return;
+      } finally {
+        release(); // the picture is on screen: the next page may start now, text and links follow separately
+      }
 
-        // selectable text
+      // selectable text and links: built after the picture, in their own queue
+      if (!(await textLimiter.acquire(dist, () => !cancelled))) return;
+      try {
+        if (cancelled) return;
         th.replaceChildren();
         slot.current?.style.setProperty('--scale-factor', String(renderScale));
         slot.current?.style.setProperty('--user-unit', '1');
@@ -170,8 +304,7 @@ const PageSlot = memo(function PageSlot(p: SlotProps) {
         } catch {
           /* text layer is optional */
         }
-
-        // internal / external links
+        if (cancelled) return;
         lh.replaceChildren();
         try {
           const annots = await page.getAnnotations({ intent: 'display' });
@@ -192,11 +325,8 @@ const PageSlot = memo(function PageSlot(p: SlotProps) {
         } catch {
           /* links are optional */
         }
-        page.cleanup?.();
-      } catch (e: any) {
-        if (e?.name !== 'RenderingCancelledException' && !cancelled) setFailed(true);
       } finally {
-        limiter.release();
+        textLimiter.release();
       }
     })();
     return () => {
@@ -382,7 +512,7 @@ export function PdfView(props: PdfViewProps) {
   useEffect(() => {
     if (!cssScale) return;
     if (!renderScale) return setRenderScale(cssScale);
-    const id = window.setTimeout(() => setRenderScale(cssScale), 220);
+    const id = window.setTimeout(() => setRenderScale(cssScale), 150);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cssScale]);
@@ -481,10 +611,26 @@ export function PdfView(props: PdfViewProps) {
   /* ----- scroll listener ----- */
   useEffect(() => {
     const sc = scrollerRef.current!;
-    const on = () => report();
+    let last = sc.scrollTop;
+    let lt = performance.now();
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const on = () => {
+      report();
+      // fast fling: do not start drawing pages that are flying past; open again as soon as it slows down or stops
+      const now = performance.now();
+      const v = Math.abs(sc.scrollTop - last) / Math.max(1, now - lt);
+      last = sc.scrollTop;
+      lt = now;
+      if (v > 2.2) setRenderGate(false);
+      else if (v < 0.8) setRenderGate(true);
+      clearTimeout(idle);
+      idle = setTimeout(() => setRenderGate(true), 90);
+    };
     sc.addEventListener('scroll', on, { passive: true });
     return () => {
       sc.removeEventListener('scroll', on);
+      clearTimeout(idle);
+      setRenderGate(true);
       report.cancel();
     };
   }, [report]);

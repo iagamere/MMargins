@@ -9,6 +9,7 @@ import { resolveFont } from '../lib/readerCss';
 import type { AnnotationRecord, ErrorCode, PassageFocus, ReaderApi, ReaderPosition, ReaderReadyInfo, SearchHit, Settings, ThemeName } from '../lib/types';
 import { clamp, throttle } from '../lib/utils';
 import { makeLimiter, makeRegistry, type Registry } from './PdfView';
+import { makeScheduler } from '../lib/scheduler';
 import { resolveMarkColor, softFill } from '../lib/markColor';
 import type { EpubSelection } from './EpubView';
 
@@ -29,7 +30,25 @@ export interface ReflowViewProps {
   onError(code: ErrorCode): void;
 }
 
-const extractLimiter = makeLimiter(3);
+const extractLimiter = makeScheduler(3);
+/** pages just ahead of / behind the reader are extracted in the idle slots so they are ready before the reader gets there */
+const prefetching = new WeakMap<object, Set<number>>();
+function prefetch(doc: any, cache: Map<number, PageText>, num: number) {
+  if (num < 1 || num > doc.numPages || cache.has(num)) return;
+  let set = prefetching.get(cache);
+  if (!set) prefetching.set(cache, (set = new Set()));
+  if (set.has(num)) return;
+  set.add(num);
+  void (async () => {
+    if (!(await extractLimiter.acquire(() => 1e6 + num))) return;
+    try {
+      if (!cache.has(num)) cache.set(num, await extractPage(doc, num).catch(() => ({ paras: [], chars: 0, endsOpen: false })));
+    } finally {
+      extractLimiter.release();
+      set!.delete(num);
+    }
+  })();
+}
 const renderLimiter = makeLimiter(1);
 const EST_HEIGHT = 900;
 
@@ -265,7 +284,8 @@ const PageBlock = memo(function PageBlock(p: BlockProps) {
     if (!near || data) return;
     let cancelled = false;
     (async () => {
-      await extractLimiter.acquire();
+      const el = root.current;
+      if (!(await extractLimiter.acquire(() => (el ? registry.distance(el) : 0), () => !cancelled))) return;
       try {
         if (cancelled) return;
         let res = cache.current.get(num);
@@ -280,6 +300,11 @@ const PageBlock = memo(function PageBlock(p: BlockProps) {
         if (!cancelled) setData(res);
       } finally {
         extractLimiter.release();
+      }
+      if (!cancelled) {
+        prefetch(doc, cache.current, num + 1);
+        prefetch(doc, cache.current, num + 2);
+        prefetch(doc, cache.current, num - 1);
       }
     })();
     return () => {

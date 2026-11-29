@@ -4,29 +4,29 @@
 /** Word counts of a document, used to decide which side a stray letter belongs to ("أسر ع": is it أسر+ع or ع+next?). */
 export type Lexicon = Map<string, number>;
 const WORD_RE = /[\u0621-\u063A\u0641-\u064A]{3,}/g;
-const lexCache = new WeakMap<object, Promise<Lexicon>>();
-/** Builds (once per document) a vocabulary from ~150 evenly spread pages. */
-export function getLexicon(doc: any): Promise<Lexicon> {
-  let p = lexCache.get(doc);
-  if (!p) {
-    p = (async () => {
-      const lex: Lexicon = new Map();
-      const total: number = doc.numPages;
-      const step = Math.max(1, Math.floor(total / 150));
+const lexCache = new WeakMap<object, { lex: Lexicon; ready: Promise<void> }>();
+/** Starts (once per document) a vocabulary from ~100 evenly spread pages, in the background and yielding to the UI between pages.
+    The map fills while it is used: the first page waits for it at most ~1.2 s, so opening a book is never held up. */
+export function getLexicon(doc: any): { lex: Lexicon; ready: Promise<void> } {
+  let e = lexCache.get(doc);
+  if (!e) {
+    const lex: Lexicon = new Map();
+    const ready = (async () => {
+      const total: number = doc.numPages ?? 0;
+      const step = Math.max(1, Math.floor(total / 100));
       for (let n = 1; n <= total; n += step) {
         try {
           const page = await doc.getPage(n);
           const tc = await page.getTextContent();
           page.cleanup?.();
-          const txt = itemsToText(tc.items);
-          for (const w of txt.match(WORD_RE) ?? []) lex.set(w, (lex.get(w) ?? 0) + 1);
+          for (const w of itemsToText(tc.items).match(WORD_RE) ?? []) lex.set(w, (lex.get(w) ?? 0) + 1);
         } catch { /* skip the page */ }
+        await new Promise((r) => setTimeout(r, 0));
       }
-      return lex;
     })();
-    lexCache.set(doc, p);
+    lexCache.set(doc, (e = { lex, ready }));
   }
-  return p;
+  return e;
 }
 
 /** A single Arabic letter (other than و) is never a word. Glue it (or a run of them) to the neighbour that makes the word the
@@ -224,7 +224,8 @@ const median = (a: number[]) => {
 };
 
 export async function extractPage(doc: any, num: number): Promise<PageText> {
-  const lex = await getLexicon(doc);
+  const { lex, ready } = getLexicon(doc);
+  await Promise.race([ready, new Promise((r) => setTimeout(r, 1200))]);
   const page = await doc.getPage(num);
   const vp = page.getViewport({ scale: 1 });
   const tc = await page.getTextContent();
