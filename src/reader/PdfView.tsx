@@ -5,6 +5,7 @@ import type { ErrorCode, ReaderApi, ReaderPosition, ReaderReadyInfo, SearchHit, 
 import { clamp, debounce, sleep, throttle } from '../lib/utils';
 import { itemsToText } from '../lib/reflow';
 import { makeScheduler } from '../lib/scheduler';
+import { openNativePdf, type NativeDoc } from '../lib/nativePdf';
 
 export interface PdfViewProps {
   bookId: string;
@@ -156,6 +157,9 @@ function enforceBudget() {
   }
 }
 
+/* Android's renderer for each open document (absent in browsers, or while the file is still being handed over). */
+const natives = new WeakMap<object, NativeDoc>();
+
 /* ---------- a single page ---------- */
 interface SlotProps {
   doc: any;
@@ -267,8 +271,22 @@ const PageSlot = memo(function PageSlot(p: SlotProps) {
         canvas.height = Math.max(1, Math.floor(viewport.height));
         const ctx = canvas.getContext('2d', { alpha: false });
         if (!ctx) throw new Error('no 2d context');
-        task = page.render({ canvasContext: ctx, viewport });
-        await task.promise;
+        let drawn = false;
+        const native = natives.get(doc);
+        if (native) {
+          try {
+            const bmp = await native.render(num, canvas.width, canvas.height);
+            ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+            bmp.close();
+            drawn = true;
+          } catch {
+            /* fall back to PDF.js below */
+          }
+        }
+        if (!drawn && !cancelled) {
+          task = page.render({ canvasContext: ctx, viewport });
+          await task.promise;
+        }
         if (cancelled) {
           canvas.width = 0;
           return;
@@ -417,6 +435,7 @@ export function PdfView(props: PdfViewProps) {
   useEffect(() => {
     let disposed = false;
     let handle: OpenedPdf | null = null;
+    let closeNative = () => {};
     (async () => {
       try {
         const [{ lib }, h] = await Promise.all([loadPdfjs(), openPdf(new Uint8Array(P.current.data.slice(0)))]);
@@ -426,6 +445,13 @@ export function PdfView(props: PdfViewProps) {
           return;
         }
         const doc = h.doc;
+        // hand the file to Android's renderer in the background; pages drawn before it is ready use PDF.js
+        void openNativePdf(P.current.data, () => disposed).then((nat) => {
+          if (!nat) return;
+          if (disposed) return nat.close();
+          natives.set(doc, nat);
+          closeNative = nat.close;
+        });
         const first = await doc.getPage(1);
         const vp = first.getViewport({ scale: 1 });
         first.cleanup?.();
@@ -479,6 +505,7 @@ export function PdfView(props: PdfViewProps) {
     return () => {
       disposed = true;
       registry.disconnect();
+      closeNative();
       void handle?.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

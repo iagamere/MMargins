@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowLeft, Cloud, CloudUpload, LogOut, RefreshCw } from 'lucide-react';
 import { useApp } from '../store/useApp';
 import { useT } from '../lib/i18n';
 import { signIn, signOut } from '../lib/auth';
 import { uploadAllLocal } from '../lib/cloud';
+import { allowSignInPrompt } from '../lib/drive';
 import { formatBytes } from '../lib/utils';
 
 export function AccountScreen() {
@@ -15,6 +16,12 @@ export function AccountScreen() {
   const setSettings = useApp((s) => s.setSettings);
   const syncing = useApp((s) => s.syncing);
   const syncNow = useApp((s) => s.syncNow);
+  // entering the account screen is the moment to renew an expired Google sign-in
+  useEffect(() => {
+    if (!useApp.getState().account) return;
+    allowSignInPrompt();
+    void syncNow(true);
+  }, [syncNow]);
   const transfers = useApp((s) => s.transfers);
   const back = useApp((s) => s.back);
   const navigate = useApp((s) => s.navigate);
@@ -102,7 +109,7 @@ export function AccountScreen() {
               {notUploaded.length > 0 && (
                 <div className="setting-row">
                   <div><div className="label">{t('account.notUploaded', { count: n(notUploaded.length) })}</div><div className="hint">{t('account.notUploadedHint')}</div></div>
-                  <button className="btn btn-sm" onClick={() => void uploadAllLocal().then((c) => toast('cloud.uploadStarted', 'info', { count: c }))}>
+                  <button className="btn btn-sm" onClick={() => void (allowSignInPrompt(), uploadAllLocal()).then((c) => toast('cloud.uploadStarted', 'info', { count: c }))}>
                     <CloudUpload size={16} aria-hidden="true" />
                     {t('account.uploadAll')}
                   </button>

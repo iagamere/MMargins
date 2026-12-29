@@ -110,13 +110,16 @@ export const useApp = create<AppState>((set, get) => ({
   async syncNow(quiet = false) {
     if (!get().account || get().syncing) return;
     set({ syncing: true });
+    const drive = await import('../lib/drive');
+    if (!quiet) drive.allowSignInPrompt();
     try {
       const { syncFromDrive, startCloudWatch } = await import('../lib/cloud');
       startCloudWatch();
       const r = await syncFromDrive();
       if (!quiet) get().toast('cloud.synced', 'success', { count: r.inDrive });
     } catch (e) {
-      get().toast('cloud.syncFailed', 'error', { msg: (e as { message?: string })?.message || String(e) });
+      // a background sync never nags about an expired sign-in
+      if (!quiet || drive.signInPromptAllowed()) get().toast('cloud.syncFailed', 'error', { msg: (e as { message?: string })?.message || String(e) });
     } finally {
       set({ syncing: false });
     }

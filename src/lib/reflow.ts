@@ -235,25 +235,6 @@ export async function extractPage(doc: any, num: number): Promise<PageText> {
   page.cleanup?.();
   const dotted = hasDottedNun(tc.items as any[]);
 
-  const oddCount = new Map<string, number>();
-  for (const it of tc.items as any[]) {
-    if (typeof it.str !== 'string') continue;
-    for (const ch of it.str) {
-      if (/[\u0020-\u007E\u00A0-\u00FF\u0621-\u064A\u066E-\u06D3\u2000-\u206F\u0660-\u0669\u060C\u061B\u061F\s]/.test(ch)) continue;
-      const k = ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
-      oddCount.set(k, (oddCount.get(k) ?? 0) + 1);
-    }
-  }
-  const oddList = [...oddCount].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, n]) => `${k}×${n}`).join(' ') || 'none';
-  // raw code points of the first few fragments around the words that show boxes (عم / أخير / مكتب)
-  const probe = (tc.items as any[]).filter((it) => typeof it.str === 'string' && /عم|أخير|مكتب|كنت|هند/.test(it.str)).slice(0, 4)
-    .map((it) => [...it.str].map((c: string) => c.codePointAt(0)!.toString(16).toUpperCase()).join('.')).join(' | ');
-  const markProbe = (tc.items as any[]).filter((it) => typeof it.str === 'string' && it.str.trim() && MARK_ONLY.test(it.str.trim())).slice(0, 5)
-    .map((it) => `${it.str.trim().codePointAt(0)!.toString(16).toUpperCase()}:w${(it.width ?? 0).toFixed(1)}/h${(Math.hypot(it.transform[2], it.transform[3]) || 0).toFixed(1)}`).join(' ');
-  const nunProbe = (tc.items as any[]).filter((it) => typeof it.str === 'string' && /ن[\u064E\u0650\u0651]|[\u064E\u0650\u0651]ن/.test(it.str)).slice(0, 4)
-    .map((it) => `${[...it.str].map((c: string) => c.codePointAt(0)!.toString(16).toUpperCase()).join('.')}:w${(it.width ?? 0).toFixed(1)}`).join(' ; ');
-  const odd = `${oddList}${nunProbe ? ' @@ ' + nunProbe : ''}${markProbe ? ' ## ' + markProbe : ''}${probe ? ' || ' + probe : ''}`;
-
   const frags: Frag[] = [];
   // Whitespace-only items: a wide one is a real word space, a narrow one is only the font's spacing glyph inside a word.
   const realSpaces: Array<{ x: number; y: number; w: number }> = [];
@@ -529,7 +510,6 @@ export async function extractPage(doc: any, num: number): Promise<PageText> {
     paras,
     chars: paras.reduce((a, p) => a + p.text.length, 0),
     endsOpen: !!last && last.kind === 'p' && !TERMINATOR.test(last.text),
-    odd,
   };
 }
 

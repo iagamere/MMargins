@@ -37,6 +37,7 @@ patch("app/build.gradle", gradle)
 MAIN_ACTIVITY = """package app.margins.reader;
 
 import android.content.Intent;
+import android.os.Bundle;
 import android.util.Log;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.Plugin;
@@ -46,6 +47,12 @@ import ee.forgr.capacitor.social.login.ModifiedMainActivityForSocialLoginPlugin;
 import ee.forgr.capacitor.social.login.SocialLoginPlugin;
 
 public class MainActivity extends BridgeActivity implements ModifiedMainActivityForSocialLoginPlugin {
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(NativePdfPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -78,6 +85,9 @@ def main_activity():
     java.mkdir(parents=True, exist_ok=True)
     (java / "MainActivity.java").write_text(MAIN_ACTIVITY, encoding="utf-8")
     print("patched: MainActivity.java")
+    plugin = root.parent / "native" / "android" / "NativePdfPlugin.java"
+    (java / plugin.name).write_text(plugin.read_text(encoding="utf-8"), encoding="utf-8")
+    print("added: NativePdfPlugin.java")
 
 main_activity()
 

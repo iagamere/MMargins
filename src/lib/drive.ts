@@ -10,6 +10,14 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 
 let cached: { token: string; at: number } | null = null;
 
+/* Renewing an expired Google token can open the account sheet, so that only happens right after the reader
+   asked for something that needs Drive. Background work fails silently instead. */
+let promptUntil = 0;
+export function allowSignInPrompt() {
+  promptUntil = Date.now() + 60_000;
+}
+export const signInPromptAllowed = () => Date.now() < promptUntil;
+
 /** A valid access token. Google's last one ~1 h, so it is renewed silently through the plugin. */
 export async function getToken(force = false): Promise<string> {
   if (!force && cached && Date.now() - cached.at < 45 * 60 * 1000) return cached.token;
@@ -22,7 +30,7 @@ export async function getToken(force = false): Promise<string> {
       /* fall through to refresh */
     }
   }
-  if (!token) {
+  if (!token && signInPromptAllowed()) {
     try {
       await SocialLogin.refresh({ provider: 'google', options: {} } as any);
       token = (await SocialLogin.getAuthorizationCode({ provider: 'google' })).accessToken;

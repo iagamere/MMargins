@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowLeft, BookOpen, Check, Globe, Library as ShelfIcon, Trash2 } from 'lucide-react';
 import { useApp } from '../store/useApp';
 import { downloadBookFromDrive, readOnline } from '../lib/cloud';
+import { allowSignInPrompt } from '../lib/drive';
 import { useT } from '../lib/i18n';
 import { BookCover, PALETTE } from '../components/BookCover';
 import { ColorChoice } from '../components/ColorPicker';
@@ -60,7 +61,7 @@ export function DetailsScreen({ id }: { id: string }) {
               {book.author && <p className="muted" style={{ fontSize: 17 }} dir="auto">{book.author}</p>}
             </div>
             <div className="actions">
-              <button className="btn btn-primary" disabled={!!transfer} onClick={() => (book.remoteOnly ? void downloadBookFromDrive(book.id) : navigate({ name: 'reader', id: book.id }))}>
+              <button className="btn btn-primary" disabled={!!transfer} onClick={() => (book.remoteOnly ? (allowSignInPrompt(), void downloadBookFromDrive(book.id)) : navigate({ name: 'reader', id: book.id }))}>
                 <BookOpen size={20} aria-hidden="true" />
                 {book.remoteOnly ? (transfer ? `${t('cloud.downloading')} ${Math.round(transfer.pct * 100)}%` : t('cloud.downloadToRead')) : started ? t('book.continue') : t('book.start')}
               </button>

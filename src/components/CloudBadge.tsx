@@ -3,6 +3,7 @@ import type { BookRecord } from '../lib/types';
 import { useApp } from '../store/useApp';
 import { useT } from '../lib/i18n';
 import { downloadBookFromDrive, queueUpload } from '../lib/cloud';
+import { allowSignInPrompt } from '../lib/drive';
 
 /** Stops the card behind (tap / long-press) from reacting to the badge. */
 const quiet = {
@@ -64,12 +65,14 @@ export function CloudBadge({ book, variant = 'corner' }: { book: BookRecord; var
       {...quiet}
       onClick={(e) => {
         e.stopPropagation();
+        allowSignInPrompt();
         act?.();
       }}
       onKeyDown={(e) => {
         if ((e.key === 'Enter' || e.key === ' ') && act) {
           e.preventDefault();
           e.stopPropagation();
+          allowSignInPrompt();
           act();
         }
       }}
