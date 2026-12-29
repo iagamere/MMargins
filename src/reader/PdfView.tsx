@@ -105,8 +105,8 @@ export function setRenderGate(open: boolean) {
 
 /* Small snapshots of pages that were drawn once: shown at once when a page comes back into view (while the sharp picture is redrawn),
    so fast back-and-forth scrolling never shows blank paper. ~0.5 MB each, 48 pages at most. */
-const THUMB_W = 300;
-const THUMB_MAX = 48;
+const THUMB_W = 420;
+const THUMB_MAX = 32;
 const thumbs = new WeakMap<object, Map<number, HTMLCanvasElement>>();
 function putThumb(doc: object, num: number, src: HTMLCanvasElement) {
   if (!src.width || !src.height) return;
@@ -140,7 +140,7 @@ function thumbClone(doc: object, num: number): HTMLCanvasElement | null {
 }
 
 /* Memory budget for the pixels kept alive. When it is exceeded the pages farthest from the screen give theirs back first. */
-const PIXEL_BUDGET = 28_000_000;
+const PIXEL_BUDGET = 36_000_000;
 interface Live { px: number; dist(): number; isNear(): boolean; free(): void }
 const live = new Map<object, Live>();
 function enforceBudget() {
@@ -255,11 +255,11 @@ const PageSlot = memo(function PageSlot(p: SlotProps) {
         if (cancelled) return;
         page = await doc.getPage(num);
         if (cancelled) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 3);
         let out = dpr;
         base = page.getViewport({ scale: renderScale });
         // cap very large canvases: drawing runs on the main thread, so huge ones make zooming stutter
-        const maxPx = 8_000_000;
+        const maxPx = 9_000_000;
         if (base.width * base.height * out * out > maxPx) out = Math.sqrt(maxPx / (base.width * base.height));
         const viewport = page.getViewport({ scale: renderScale * out });
         const canvas = document.createElement('canvas');

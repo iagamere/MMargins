@@ -1,3 +1,5 @@
+import { repairText, textfixReady } from './wasm/textfix';
+
 /* Turns a PDF page's positioned text fragments into readable paragraphs.
    This is a heuristic reconstruction: it is intentionally conservative and never touches OCR. */
 
@@ -197,7 +199,7 @@ export function itemsToText(items: any[]): string {
     glue = c.after;
   }
   out = out.replace(/\s+/g, ' ');
-  return dotted ? cleanNunJunk(out) : out;
+  return repairText(dotted ? cleanNunJunk(out) : out);
 }
 
 /** Does this line open a new list entry / table-of-contents entry? ("الفصل 3: ..", "الفصل الخامس: ..", "Chapter 4", "1) ..", "• ..")
@@ -224,8 +226,9 @@ const median = (a: number[]) => {
 };
 
 export async function extractPage(doc: any, num: number): Promise<PageText> {
+  await textfixReady;
   const { lex, ready } = getLexicon(doc);
-  await Promise.race([ready, new Promise((r) => setTimeout(r, 1200))]);
+  await Promise.race([ready, new Promise((r) => setTimeout(r, 350))]);
   const page = await doc.getPage(num);
   const vp = page.getViewport({ scale: 1 });
   const tc = await page.getTextContent();
@@ -516,7 +519,8 @@ export async function extractPage(doc: any, num: number): Promise<PageText> {
         // an Arabic word glued to a Latin one (الدالةprint()، عبارةif): the PDF's gap between them is lost
         .replace(/([\u0621-\u064A])(?=[A-Za-z])/g, '$1 ')
         .replace(/([A-Za-z0-9)\]])(?=[\u0621-\u064A])/g, '$1 ');
-      return { text, kind: (r.head ? 'h' : 'p') as 'h' | 'p', rtl: isRtl(text) };
+      const fixed = repairText(text);
+      return { text: fixed, kind: (r.head ? 'h' : 'p') as 'h' | 'p', rtl: isRtl(fixed) };
     })
     .filter((p) => p.text.length > 0);
 
