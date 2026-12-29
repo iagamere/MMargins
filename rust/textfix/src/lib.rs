@@ -33,6 +33,24 @@ pub fn repair(input: &str) -> String {
             i += 4;
             continue;
         }
+        // Tanween thrown past punctuation: "مرارا.)ً" -> "مرارًا.)"
+        if c == 'ا' && out.last().map_or(false, |&p| is_letter(p)) {
+            let mut j = i + 1;
+            while j < s.len() && j <= i + 3 && matches!(s[j], '.' | '،' | ')' | '(' | ':' | '؛') {
+                j += 1;
+            }
+            if j > i + 1 && s.get(j) == Some(&'\u{064B}') {
+                out.push('\u{064B}');
+                out.extend_from_slice(&s[i..j]);
+                i = j + 1;
+                continue;
+            }
+        }
+        // A mark with no letter under it is drawn as an empty box: drop it
+        if is_mark(c) && out.last().map_or(false, |&p| matches!(p, '.' | '،' | ')' | '(' | ':' | '؛')) {
+            i += 1;
+            continue;
+        }
         // Tanween separated from its alef: "شيئا ً" or "يا.ً" -> "شيئًا" / "يًا."
         if c == 'ا' && out.last().map_or(false, |&p| is_letter(p)) {
             let gap = matches!(next, Some(' ') | Some('.') | Some('،'));
@@ -94,6 +112,11 @@ mod tests {
     #[test]
     fn marks() {
         assert_eq!(repair("تدر \u{0651}"), "تدر\u{0651}");
+    }
+    #[test]
+    fn orphan() {
+        assert_eq!(repair("مرارا.)\u{064B}"), "مرار\u{064B}ا.)");
+        assert_eq!(repair("نص )\u{064E}"), "نص )");
     }
     #[test]
     fn tanween() {
